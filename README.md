@@ -16,9 +16,10 @@ manufacturer's app. The same printing workflow is available on iPads. The bridge
 **Apple Raster / URF (`image/urf`)**, the raster format used by AirPrint, as
 well as PWG Raster for other IPP clients.
 
-The current printer profile supports classic Cat Printer devices using the
+The current printer profiles support classic Cat Printer devices using the
 AE30 service (including devices advertising AF30), such as the GB0x, GT01,
-MX0x, and YT01 families. Other protocols are not currently supported.
+MX0x, and YT01 families, and the NIIMBOT D110 label printer. Other protocols
+are not currently supported.
 IPP jobs must be PWG Raster (`image/pwg-raster`) or Apple Raster
 (`image/urf`, used by AirPrint), or one of these sent as
 `application/octet-stream`; the bridge converts them to monochrome bitmaps.
@@ -50,6 +51,15 @@ of compatibility: check the BLE protocol rather than appearance alone.
 Paper-roll size, battery capacity, charging connector, and automatic power-off
 time vary by model; consult the printer's own specifications. Thermal prints
 can fade with heat, sunlight, and age, so they are not intended for archival use.
+
+### NIIMBOT D110
+
+The NIIMBOT D110 uses a separate BLE protocol and is supported as a 96-dot,
+203-dpi monochrome label printer. It is discovered by its NIIMBOT BLE service,
+not by its advertised name. The driver uses the D110's standard label type
+with gaps and default print density. NIIMBOT uses this service for multiple
+models, so other models may also be discovered; only the original D110 protocol
+is implemented, and compatibility with other variants is not established.
 
 ### Image processing and dithering
 
@@ -91,7 +101,7 @@ address) to view the live status dashboard.
 ## Requirements
 
 - An ESP32-S3 development board with PSRAM (N16R8 recommended, or FH4R2) and a USB data cable.
-- A compatible BLE Cat Printer.
+- A compatible BLE printer model.
 - A 2.4 GHz Wi-Fi network and a computer or phone on the same network.
 - [PlatformIO](https://platformio.org/install) to build and upload the firmware.
 

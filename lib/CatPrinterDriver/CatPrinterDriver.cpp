@@ -52,6 +52,12 @@ const char *CatPrinterDriver::errorString(Error error)
         return "printer busy (flow control timeout)";
     case Error::Cancelled:
         return "cancelled";
+    case Error::InvalidBitmap:
+        return "bitmap is too large for this printer";
+    case Error::ResponseTimeout:
+        return "printer response timeout";
+    case Error::PrintTimeout:
+        return "printer did not finish the page in time";
     }
     return "unknown";
 }
@@ -73,6 +79,9 @@ bool CatPrinterDriver::connect(const std::string &mac, uint8_t addrType, const P
     mac_ = mac;
     paused_ = false;
     flowPauses_ = 0;
+    niimbotResponseCommand_ = 0;
+    niimbotResponseSerial_ = 0;
+    niimbotPageIndex_ = 0;
 
     encoder_ = catgfx::createEncoder(profile.protocol, profile.printWidthPx);
     if (!encoder_)
@@ -188,28 +197,67 @@ bool CatPrinterDriver::discoverCharacteristics()
         const auto ok = notifyChar_->subscribe(
             notifyChar_->canNotify(),
             [this](NimBLERemoteCharacteristic *, uint8_t *data, size_t len, bool) {
-                if (!encoder_)
-                    return;
-                switch (encoder_->parseNotification(data, len))
-                {
-                case catgfx::FlowControl::Pause:
-                    paused_ = true;
-                    flowPauses_++;
-                    LOG_D(TAG, "%s: printer paused transfer", mac_.c_str());
-                    break;
-                case catgfx::FlowControl::Resume:
-                    paused_ = false;
-                    LOG_D(TAG, "%s: printer resumed transfer", mac_.c_str());
-                    break;
-                case catgfx::FlowControl::None:
-                    break;
-                }
+                handleNotification(data, len);
             },
             true);
         if (!ok)
-            LOG_W(TAG, "%s: notification subscription failed, printing without flow control", mac_.c_str());
+            LOG_W(TAG, "%s: notification subscription failed", mac_.c_str());
     }
     return true;
+}
+
+void CatPrinterDriver::handleNotification(const uint8_t *data, size_t len)
+{
+    if (!encoder_)
+        return;
+
+    if (profile_ && profile_->protocol == catgfx::ProtocolFamily::NiimbotD110)
+    {
+        for (size_t offset = 0; len - offset >= 7;)
+        {
+            if (data[offset] != 0x55 || data[offset + 1] != 0x55)
+            {
+                ++offset;
+                continue;
+            }
+            const auto payloadBytes = static_cast<size_t>(data[offset + 3]);
+            const auto frameBytes = payloadBytes + 7;
+            if (frameBytes > len - offset)
+                break;
+
+            uint8_t checksum = 0;
+            for (size_t i = offset + 2; i < offset + 4 + payloadBytes; ++i)
+                checksum ^= data[i];
+            if (data[offset + frameBytes - 2] != 0xAA || data[offset + frameBytes - 1] != 0xAA ||
+                data[offset + 4 + payloadBytes] != checksum)
+            {
+                ++offset;
+                continue;
+            }
+
+            niimbotResponseCommand_ = data[offset + 2];
+            if (data[offset + 2] == 0xB3 && payloadBytes >= 2)
+                niimbotPageIndex_ = static_cast<uint16_t>((data[offset + 4] << 8) | data[offset + 5]);
+            niimbotResponseSerial_++;
+            offset += frameBytes;
+        }
+        return;
+    }
+
+    switch (encoder_->parseNotification(data, len))
+    {
+    case catgfx::FlowControl::Pause:
+        paused_ = true;
+        flowPauses_++;
+        LOG_D(TAG, "%s: printer paused transfer", mac_.c_str());
+        break;
+    case catgfx::FlowControl::Resume:
+        paused_ = false;
+        LOG_D(TAG, "%s: printer resumed transfer", mac_.c_str());
+        break;
+    case catgfx::FlowControl::None:
+        break;
+    }
 }
 
 void CatPrinterDriver::disconnect()
@@ -287,6 +335,9 @@ bool CatPrinterDriver::sendRaw(const uint8_t *data, size_t len)
     if (!isConnected() || !writeChar_)
         return fail(Error::NotConnected);
 
+    if (profile_ && profile_->protocol == catgfx::ProtocolFamily::NiimbotD110)
+        return sendNiimbotPackets(data, len);
+
     const auto currentMtu = mtu();
     size_t chunk = options_.chunkSize ? options_.chunkSize : 20;
     if (currentMtu > 3 && chunk > static_cast<size_t>(currentMtu - 3))
@@ -314,6 +365,109 @@ bool CatPrinterDriver::sendRaw(const uint8_t *data, size_t len)
     return true;
 }
 
+bool CatPrinterDriver::sendNiimbotPackets(const uint8_t *data, size_t len)
+{
+    size_t offset = 0;
+    const auto packetDelayMs = std::max<uint32_t>(20, options_.packetDelayMs);
+    while (offset < len)
+    {
+        const auto packetStart = offset;
+        if (data[offset] == 0x03)
+            ++offset;
+        if (len - offset < 7 || data[offset] != 0x55 || data[offset + 1] != 0x55)
+            return fail(Error::WriteFailed);
+
+        const auto packetBytes = static_cast<size_t>(data[offset + 3]) + 7;
+        if (packetBytes > len - offset || data[offset + packetBytes - 2] != 0xAA ||
+            data[offset + packetBytes - 1] != 0xAA)
+            return fail(Error::WriteFailed);
+
+        uint8_t expectedResponse = 0;
+        switch (data[offset + 2])
+        {
+        case 0x01:
+            expectedResponse = 0x02;
+            break;
+        case 0x03:
+            expectedResponse = 0x04;
+            break;
+        case 0x13:
+            expectedResponse = 0x14;
+            break;
+        case 0x15:
+            expectedResponse = 0x16;
+            break;
+        case 0x20:
+            expectedResponse = 0x30;
+            break;
+        case 0x21:
+            expectedResponse = 0x31;
+            break;
+        case 0x23:
+            expectedResponse = 0x33;
+            break;
+        case 0xA3:
+            expectedResponse = 0xB3;
+            break;
+        case 0xC1:
+            expectedResponse = 0xC2;
+            break;
+        case 0xE3:
+            expectedResponse = 0xE4;
+            break;
+        case 0xF3:
+            expectedResponse = 0xF4;
+            break;
+        default:
+            break;
+        }
+
+        const auto serial = niimbotResponseSerial_.load();
+        const auto prefixBytes = offset - packetStart;
+        if (!writeChunk(data + packetStart, packetBytes + prefixBytes))
+            return false;
+        if (expectedResponse && !waitForNiimbotResponse(expectedResponse, serial))
+            return false;
+
+        offset += packetBytes;
+        vTaskDelay(pdMS_TO_TICKS(packetDelayMs));
+    }
+    return true;
+}
+
+bool CatPrinterDriver::waitForNiimbotResponse(uint8_t response, uint32_t serial)
+{
+    const auto start = xTaskGetTickCount();
+    while (niimbotResponseSerial_.load() == serial || niimbotResponseCommand_.load() != response)
+    {
+        if (!isConnected())
+            return fail(Error::Disconnected);
+        if ((xTaskGetTickCount() - start) > pdMS_TO_TICKS(options_.responseTimeoutMs))
+            return fail(Error::ResponseTimeout);
+        watchdog::feed();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return true;
+}
+
+bool CatPrinterDriver::waitForNiimbotPage()
+{
+    const auto start = xTaskGetTickCount();
+    while (niimbotPageIndex_.load() < 1)
+    {
+        if ((xTaskGetTickCount() - start) > pdMS_TO_TICKS(options_.printTimeoutMs))
+            return fail(Error::PrintTimeout);
+
+        std::vector<uint8_t> status;
+        encoder_->requestStatus(status);
+        if (!sendRaw(status.data(), status.size()))
+            return false;
+        watchdog::feed();
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+    return true;
+}
+
 bool CatPrinterDriver::flush(std::vector<uint8_t> &buffer)
 {
     if (buffer.empty())
@@ -329,14 +483,24 @@ bool CatPrinterDriver::printBitmap(const raster::MonoBitmap &bitmap, const catgf
     if (!isConnected() || !encoder_)
         return fail(Error::NotConnected);
 
+    const auto niimbot = profile_ && profile_->protocol == catgfx::ProtocolFamily::NiimbotD110;
+    if (niimbot && (bitmap.height == 0 || bitmap.height + feedLines > 0xFFFF))
+        return fail(Error::InvalidBitmap);
+
     std::vector<uint8_t> buffer;
     buffer.reserve(kStreamBufferBytes + 128);
 
-    encoder_->beginJob(buffer, settings);
+    if (niimbot)
+        niimbotPageIndex_ = 0;
+    encoder_->beginJob(buffer, settings, static_cast<uint16_t>(bitmap.height + feedLines));
+    if (niimbot && !flush(buffer))
+        return false;
     const auto rowBytes = bitmap.rowBytes();
     for (uint32_t y = 0; y < bitmap.height; ++y)
     {
         encoder_->bitmapRow(buffer, bitmap.row(y), rowBytes);
+        if (niimbot && !flush(buffer))
+            return false;
         if (buffer.size() >= kStreamBufferBytes && !flush(buffer))
             return false;
         if (progress && (y % 16 == 0 || y + 1 == bitmap.height) && !progress(y + 1, bitmap.height))
@@ -345,6 +509,12 @@ bool CatPrinterDriver::printBitmap(const raster::MonoBitmap &bitmap, const catgf
             buffer.clear();
             encoder_->endJob(buffer);
             flush(buffer);
+            if (niimbot)
+            {
+                auto *niimbotEncoder = static_cast<catgfx::NiimbotD110Encoder *>(encoder_.get());
+                niimbotEncoder->finishJob(buffer);
+                flush(buffer);
+            }
             return fail(Error::Cancelled);
         }
         if ((y & 63) == 0)
@@ -355,6 +525,15 @@ bool CatPrinterDriver::printBitmap(const raster::MonoBitmap &bitmap, const catgf
     encoder_->endJob(buffer);
     if (!flush(buffer))
         return false;
+    if (niimbot)
+    {
+        if (!waitForNiimbotPage())
+            return false;
+        auto *niimbotEncoder = static_cast<catgfx::NiimbotD110Encoder *>(encoder_.get());
+        niimbotEncoder->finishJob(buffer);
+        if (!flush(buffer))
+            return false;
+    }
 
     // Allow the printer to drain its buffer before the caller disconnects;
     // some models drop queued rows when the link closes too early.
@@ -368,7 +547,22 @@ bool CatPrinterDriver::feedPaper(uint16_t lines)
     if (!isConnected() || !encoder_)
         return fail(Error::NotConnected);
     std::vector<uint8_t> buffer;
+    if (profile_ && profile_->protocol == catgfx::ProtocolFamily::NiimbotD110)
+    {
+        if (!lines)
+            return true;
+        niimbotPageIndex_ = 0;
+        encoder_->beginJob(buffer, catgfx::PrintSettings{}, lines);
+    }
     encoder_->feed(buffer, lines);
+    if (profile_ && profile_->protocol == catgfx::ProtocolFamily::NiimbotD110)
+    {
+        encoder_->endJob(buffer);
+        if (!flush(buffer) || !waitForNiimbotPage())
+            return false;
+        auto *niimbotEncoder = static_cast<catgfx::NiimbotD110Encoder *>(encoder_.get());
+        niimbotEncoder->finishJob(buffer);
+    }
     return flush(buffer);
 }
 
@@ -377,6 +571,8 @@ bool CatPrinterDriver::ping()
     if (!isConnected() || !encoder_)
         return fail(Error::NotConnected);
     std::vector<uint8_t> buffer;
+    if (profile_ && profile_->protocol == catgfx::ProtocolFamily::NiimbotD110)
+        catgfx::NiimbotD110Encoder::connectPacket(buffer);
     encoder_->requestStatus(buffer);
     if (!flush(buffer))
         return false;
@@ -389,8 +585,9 @@ bool CatPrinterDriver::identify(const std::string &displayName, const std::strin
 {
     const uint16_t width = profile_ ? profile_->printWidthPx : 384;
     auto page = raster::buildIdentifyPage(displayName, mac, width);
-    // Step 2: print "CAT PRINTER IDENTIFY"; step 3: feed 20 mm.
-    if (!printBitmap(page, settings, 0))
+    // D110 advances label stock as part of the page, rather than as a separate feed command.
+    const auto niimbot = profile_ && profile_->protocol == catgfx::ProtocolFamily::NiimbotD110;
+    if (!printBitmap(page, settings, niimbot ? 20 * kRowsPerMm : 0))
         return false;
-    return feedPaper(20 * kRowsPerMm);
+    return niimbot || feedPaper(20 * kRowsPerMm);
 }

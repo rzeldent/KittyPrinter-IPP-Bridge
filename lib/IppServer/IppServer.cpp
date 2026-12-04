@@ -902,10 +902,13 @@ void IppServer::opGetPrinterAttributes(const ipp::Request &req, const PrinterRec
         w.text("printer-info", printer.displayName());
     if (want("printer-location"))
         w.text("printer-location", "BLE " + printer.mac);
+    const auto modelName =
+        profile->protocol == catgfx::ProtocolFamily::NiimbotD110 ? "NIIMBOT D110" : "Cat Printer";
     if (want("printer-make-and-model"))
-        w.text("printer-make-and-model", "Kitty IPP Bridge Cat Printer (" + profile->profileName + ")");
+        w.text("printer-make-and-model", "Kitty IPP Bridge (" + std::string(modelName) + ")");
     if (want("printer-device-id"))
-        w.text("printer-device-id", "MFG:Kitty IPP Bridge;MDL:Cat Printer;CMD:PWGRaster,URF;CLS:PRINTER;");
+        w.text("printer-device-id",
+               "MFG:Kitty IPP Bridge;MDL:" + std::string(modelName) + ";CMD:PWGRaster,URF;CLS:PRINTER;");
     if (want("printer-uuid"))
         w.uri("printer-uuid", "urn:uuid:" + printerUuid(printer.id));
     if (want("printer-more-info"))

@@ -79,7 +79,7 @@ static void test_lattice_start_packet()
     catgfx::LegacyEncoder enc;
     std::vector<uint8_t> out;
     catgfx::PrintSettings s;
-    enc.beginJob(out, s);
+    enc.beginJob(out, s, 0);
     const auto h = hex(out);
     TEST_ASSERT_TRUE(h.find("5178a6000b00aa551738445f5f5f44382ca1ff") != std::string::npos);
 }
@@ -127,6 +127,48 @@ static void test_encoder_factory()
 {
     TEST_ASSERT_NOT_NULL(catgfx::createEncoder(catgfx::ProtocolFamily::CatGfxLegacy).get());
     TEST_ASSERT_NULL(catgfx::createEncoder(catgfx::ProtocolFamily::CatGfxV2).get());
+    TEST_ASSERT_NOT_NULL(catgfx::createEncoder(catgfx::ProtocolFamily::NiimbotD110, 96).get());
+}
+
+static void test_niimbot_d110_packets()
+{
+    catgfx::NiimbotD110Encoder enc;
+    std::vector<uint8_t> out;
+    enc.beginJob(out, catgfx::PrintSettings{}, 2);
+    const auto prefix = hex(out);
+    TEST_ASSERT_TRUE(prefix.find("035555c10101c1aaaa") == 0);
+    TEST_ASSERT_TRUE(prefix.find("555521010222aaaa") != std::string::npos);
+    TEST_ASSERT_TRUE(prefix.find("555513040002006075aaaa") != std::string::npos);
+
+    out.clear();
+    const uint8_t row[] = {0x80};
+    enc.bitmapRow(out, row, sizeof(row));
+    TEST_ASSERT_EQUAL(25, out.size());
+    TEST_ASSERT_EQUAL_HEX8(0x55, out[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x85, out[2]);
+    TEST_ASSERT_EQUAL_HEX8(18, out[3]);
+    TEST_ASSERT_EQUAL_HEX8(0x01, out[6]);
+    TEST_ASSERT_EQUAL_HEX8(0x80, out[10]);
+    TEST_ASSERT_EQUAL_HEX8(0xAA, out[out.size() - 1]);
+    uint8_t checksum = 0;
+    for (size_t i = 2; i < out.size() - 3; ++i)
+        checksum ^= out[i];
+    TEST_ASSERT_EQUAL_HEX8(checksum, out[out.size() - 3]);
+
+    out.clear();
+    enc.feed(out, 300);
+    TEST_ASSERT_EQUAL(20, out.size());
+    TEST_ASSERT_EQUAL_HEX8(0x84, out[2]);
+    TEST_ASSERT_EQUAL_HEX8(0xFF, out[6]);
+    TEST_ASSERT_EQUAL_HEX8(0x84, out[12]);
+    TEST_ASSERT_EQUAL_HEX8(45, out[16]);
+
+    out.clear();
+    enc.endJob(out);
+    TEST_ASSERT_EQUAL_HEX8(0xE3, out[2]);
+    TEST_ASSERT_EQUAL(8, out.size());
+    enc.finishJob(out);
+    TEST_ASSERT_EQUAL_HEX8(0xF3, out[10]);
 }
 
 static void test_flow_control_combined_notifications()
@@ -702,6 +744,7 @@ int main(int, char **)
     RUN_TEST(test_flow_control_combined_notifications);
     RUN_TEST(test_flow_control_rejects_invalid_notifications);
     RUN_TEST(test_encoder_factory);
+    RUN_TEST(test_niimbot_d110_packets);
     RUN_TEST(test_ipp_parse_complete_request);
     RUN_TEST(test_ipp_parse_byte_by_byte);
     RUN_TEST(test_ipp_parse_rejects_garbage);

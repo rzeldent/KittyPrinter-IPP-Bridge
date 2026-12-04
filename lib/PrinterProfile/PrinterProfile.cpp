@@ -21,9 +21,19 @@ namespace
         legacy.dpi = 203;
         profiles.push_back(legacy);
 
-        // TODO(catgfx): add further variants here, e.g. printers exposing the
-        // print characteristic below a 0xFF00/0x18F0 service, or next
-        // generation firmware using ProtocolFamily::CatGfxV2.
+        // NIIMBOT uses a shared service; this profile implements the original
+        // D110 print protocol.
+        PrinterProfile niimbotD110;
+        niimbotD110.profileName = "niimbot-d110";
+        niimbotD110.serviceUUID = NimBLEUUID("e7810a71-73ae-499d-8c15-faa9aef0c3f2");
+        niimbotD110.writeUUID = NimBLEUUID("bef8d6c9-9c21-4c9e-b632-bd58c1009f9f");
+        niimbotD110.notifyUUID = niimbotD110.writeUUID;
+        niimbotD110.advertisedUUIDs = {niimbotD110.serviceUUID};
+        niimbotD110.protocol = catgfx::ProtocolFamily::NiimbotD110;
+        niimbotD110.printWidthPx = 96;
+        niimbotD110.dpi = 203;
+        profiles.push_back(niimbotD110);
+
         return profiles;
     }
 } // namespace

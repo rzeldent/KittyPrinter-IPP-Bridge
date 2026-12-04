@@ -11,6 +11,8 @@ namespace catgfx
             return "catgfx-legacy";
         case ProtocolFamily::CatGfxV2:
             return "catgfx-v2";
+        case ProtocolFamily::NiimbotD110:
+            return "niimbot-d110";
         }
         return "unknown";
     }
@@ -45,7 +47,7 @@ namespace catgfx
         out.push_back(0xFF);
     }
 
-    void LegacyEncoder::beginJob(std::vector<uint8_t> &out, const PrintSettings &settings)
+    void LegacyEncoder::beginJob(std::vector<uint8_t> &out, const PrintSettings &settings, uint16_t)
     {
         // Quality: 0x33 = 200 dpi "normal" quality.
         const uint8_t quality = 0x33;
@@ -144,6 +146,119 @@ namespace catgfx
         return result;
     }
 
+    // -----------------------------------------------------------------------
+    // NiimbotD110Encoder
+    // -----------------------------------------------------------------------
+    void NiimbotD110Encoder::packet(std::vector<uint8_t> &out, uint8_t cmd, const uint8_t *data, size_t len)
+    {
+        if (len > 0xFF)
+            return;
+
+        out.reserve(out.size() + len + 7);
+        out.push_back(0x55);
+        out.push_back(0x55);
+        out.push_back(cmd);
+        out.push_back(static_cast<uint8_t>(len));
+        uint8_t checksum = static_cast<uint8_t>(cmd ^ len);
+        for (size_t i = 0; i < len; ++i)
+        {
+            out.push_back(data[i]);
+            checksum ^= data[i];
+        }
+        out.push_back(checksum);
+        out.push_back(0xAA);
+        out.push_back(0xAA);
+    }
+
+    void NiimbotD110Encoder::connectPacket(std::vector<uint8_t> &out)
+    {
+        const uint8_t connect[] = {0x55, 0x55, 0xC1, 0x01, 0x01, 0xC1, 0xAA, 0xAA};
+        out.push_back(0x03);
+        out.insert(out.end(), connect, connect + sizeof(connect));
+    }
+
+    void NiimbotD110Encoder::beginJob(std::vector<uint8_t> &out, const PrintSettings &, uint16_t pageRows)
+    {
+        row_ = 0;
+        connectPacket(out);
+
+        const uint8_t density[] = {2};
+        packet(out, 0x21, density, sizeof(density));
+        const uint8_t labelType[] = {1};
+        packet(out, 0x23, labelType, sizeof(labelType));
+        const uint8_t one[] = {1};
+        packet(out, 0x01, one, sizeof(one));
+        packet(out, 0x20, one, sizeof(one));
+        packet(out, 0x03, one, sizeof(one));
+
+        const uint8_t pageSize[] = {static_cast<uint8_t>(pageRows >> 8), static_cast<uint8_t>(pageRows),
+                                    static_cast<uint8_t>(width_ >> 8), static_cast<uint8_t>(width_)};
+        packet(out, 0x13, pageSize, sizeof(pageSize));
+
+        const uint8_t quantity[] = {0, 1};
+        packet(out, 0x15, quantity, sizeof(quantity));
+    }
+
+    void NiimbotD110Encoder::bitmapRow(std::vector<uint8_t> &out, const uint8_t *row, size_t rowBytes)
+    {
+        const auto nativeBytes = static_cast<size_t>((width_ + 7) / 8);
+        uint8_t payload[255]{};
+        if (nativeBytes > sizeof(payload) - 6)
+            return;
+
+        size_t blackPixels = 0;
+        for (size_t i = 0; i < nativeBytes; ++i)
+        {
+            payload[i + 6] = i < rowBytes ? row[i] : 0;
+            for (uint8_t mask = 0x80; mask; mask >>= 1)
+                blackPixels += (payload[i + 6] & mask) != 0;
+        }
+
+        payload[0] = static_cast<uint8_t>(row_ >> 8);
+        payload[1] = static_cast<uint8_t>(row_);
+        payload[2] = static_cast<uint8_t>(blackPixels);
+        payload[3] = static_cast<uint8_t>(blackPixels >> 8);
+        payload[4] = static_cast<uint8_t>(blackPixels >> 16);
+        payload[5] = 1;
+        packet(out, 0x85, payload, nativeBytes + 6);
+        ++row_;
+    }
+
+    void NiimbotD110Encoder::feed(std::vector<uint8_t> &out, uint16_t lines)
+    {
+        while (lines)
+        {
+            const auto count = static_cast<uint8_t>(lines > 0xFF ? 0xFF : lines);
+            const uint8_t emptyRow[] = {static_cast<uint8_t>(row_ >> 8), static_cast<uint8_t>(row_), count};
+            packet(out, 0x84, emptyRow, sizeof(emptyRow));
+            row_ = static_cast<uint16_t>(row_ + count);
+            lines = static_cast<uint16_t>(lines - count);
+        }
+    }
+
+    void NiimbotD110Encoder::endJob(std::vector<uint8_t> &out)
+    {
+        const uint8_t one[] = {1};
+        packet(out, 0xE3, one, sizeof(one));
+    }
+
+    void NiimbotD110Encoder::finishJob(std::vector<uint8_t> &out)
+    {
+        const uint8_t one[] = {1};
+        packet(out, 0xF3, one, sizeof(one));
+    }
+
+    void NiimbotD110Encoder::requestStatus(std::vector<uint8_t> &out)
+    {
+        const uint8_t one[] = {1};
+        packet(out, 0xA3, one, sizeof(one));
+    }
+
+    FlowControl NiimbotD110Encoder::parseNotification(const uint8_t *, size_t) const
+    {
+        return FlowControl::None;
+    }
+
     std::unique_ptr<ProtocolEncoder> createEncoder(ProtocolFamily family, uint16_t widthPx)
     {
         switch (family)
@@ -153,6 +268,8 @@ namespace catgfx
         case ProtocolFamily::CatGfxV2:
             // TODO(catgfx): implement next generation protocol, see docs/CATGFX_TODO.md
             return nullptr;
+        case ProtocolFamily::NiimbotD110:
+            return std::unique_ptr<ProtocolEncoder>(new NiimbotD110Encoder(widthPx));
         }
         return nullptr;
     }

@@ -54,6 +54,9 @@ public:
         WriteFailed,            ///< BLE stack rejected a write
         FlowTimeout,            ///< Printer signalled "buffer full" and never resumed
         Cancelled,              ///< Progress callback requested cancellation
+        InvalidBitmap,          ///< Bitmap dimensions exceed the printer's limits
+        ResponseTimeout,        ///< Printer did not acknowledge a protocol command
+        PrintTimeout,           ///< Printer did not report the page as finished
     };
 
     /** Tunables, normally derived from ProtocolConfig. */
@@ -65,6 +68,8 @@ public:
         uint16_t chunkSize = 180;          ///< Upper bound for a single write (clamped to MTU - 3)
         uint8_t packetDelayMs = 20;        ///< Delay between writes (minimum 20 ms)
         uint32_t flowPauseTimeoutMs = 30000; ///< Maximum time to wait for a "resume" notification
+        uint32_t responseTimeoutMs = 3000;   ///< Maximum wait for a protocol response
+        uint32_t printTimeoutMs = 30000;     ///< Maximum wait for physical page completion
         uint16_t preferredMtu = 247;       ///< MTU requested during connection
         bool verbose = true;               ///< Log connection progress at INFO (false: DEBUG)
     };
@@ -141,6 +146,10 @@ private:
     bool discoverServices();
     bool discoverCharacteristics();
     bool writeChunk(const uint8_t *data, size_t len);
+    bool sendNiimbotPackets(const uint8_t *data, size_t len);
+    bool waitForNiimbotResponse(uint8_t response, uint32_t serial);
+    bool waitForNiimbotPage();
+    void handleNotification(const uint8_t *data, size_t len);
     bool waitWhilePaused();
     bool flush(std::vector<uint8_t> &buffer);
     bool fail(Error error);
@@ -154,6 +163,9 @@ private:
     bool writeWithResponse_ = false;
     std::atomic<bool> paused_{false};
     std::atomic<uint32_t> flowPauses_{0};
+    std::atomic<uint8_t> niimbotResponseCommand_{0};
+    std::atomic<uint32_t> niimbotResponseSerial_{0};
+    std::atomic<uint16_t> niimbotPageIndex_{0};
     std::string mac_;
     Error error_ = Error::None;
 };

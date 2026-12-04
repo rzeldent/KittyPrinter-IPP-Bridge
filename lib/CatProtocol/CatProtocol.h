@@ -17,8 +17,8 @@
  *    separate data characteristic and different framing.
  *
  * Bitmap convention used throughout the bridge: 1 bit per pixel, rows packed
- * MSB first (bit 7 = left-most pixel), 1 = black. Encoders convert to the
- * printer native bit order.
+ * MSB first (bit 7 = left-most pixel), 1 = black. Encoders adapt the bit
+ * order and packet framing to each printer protocol.
  *
  * This library has no Arduino dependencies and is covered by host unit tests.
  */
@@ -38,6 +38,7 @@ namespace catgfx
     {
         CatGfxLegacy = 0, ///< 0x51 0x78 framed command protocol
         CatGfxV2 = 1,     ///< Placeholder for next generation protocol (not implemented)
+        NiimbotD110 = 2,  ///< NIIMBOT D110 label-printer protocol
     };
 
     /** Human readable family name. */
@@ -64,8 +65,8 @@ namespace catgfx
     /**
      * @brief Abstract printer protocol encoder.
      *
-     * All methods append bytes to @p out. The driver sends @p out in MTU sized
-     * chunks; packet boundaries do not need to align with BLE writes.
+     * All methods append bytes to @p out. The driver handles BLE writes
+     * according to the requirements of each protocol family.
      */
     class ProtocolEncoder
     {
@@ -78,7 +79,7 @@ namespace catgfx
         virtual uint16_t printWidth() const = 0;
 
         /** Commands sent once after connecting, before any bitmap data. */
-        virtual void beginJob(std::vector<uint8_t> &out, const PrintSettings &settings) = 0;
+        virtual void beginJob(std::vector<uint8_t> &out, const PrintSettings &settings, uint16_t pageRows) = 0;
 
         /**
          * Encode one bitmap row.
@@ -128,7 +129,7 @@ namespace catgfx
         ProtocolFamily family() const override { return ProtocolFamily::CatGfxLegacy; }
         uint16_t printWidth() const override { return width_; }
 
-        void beginJob(std::vector<uint8_t> &out, const PrintSettings &settings) override;
+        void beginJob(std::vector<uint8_t> &out, const PrintSettings &settings, uint16_t pageRows) override;
         void bitmapRow(std::vector<uint8_t> &out, const uint8_t *row, size_t rowBytes) override;
         void feed(std::vector<uint8_t> &out, uint16_t lines) override;
         void endJob(std::vector<uint8_t> &out) override;
@@ -140,6 +141,36 @@ namespace catgfx
 
     private:
         uint16_t width_;
+    };
+
+    /**
+     * @brief Encoder for the original NIIMBOT D110 203-dpi protocol.
+     *
+     * Rows use the NIIMBOT 0x55 0x55 packet framing and are sent in printhead
+     * order, with the most-significant bit representing the left-most pixel.
+     */
+    class NiimbotD110Encoder : public ProtocolEncoder
+    {
+    public:
+        explicit NiimbotD110Encoder(uint16_t widthPx = 96) : width_(widthPx) {}
+
+        ProtocolFamily family() const override { return ProtocolFamily::NiimbotD110; }
+        uint16_t printWidth() const override { return width_; }
+
+        void beginJob(std::vector<uint8_t> &out, const PrintSettings &settings, uint16_t pageRows) override;
+        void bitmapRow(std::vector<uint8_t> &out, const uint8_t *row, size_t rowBytes) override;
+        void feed(std::vector<uint8_t> &out, uint16_t lines) override;
+        void endJob(std::vector<uint8_t> &out) override;
+        void finishJob(std::vector<uint8_t> &out);
+        void requestStatus(std::vector<uint8_t> &out) override;
+        FlowControl parseNotification(const uint8_t *data, size_t len) const override;
+
+        static void packet(std::vector<uint8_t> &out, uint8_t cmd, const uint8_t *data, size_t len);
+        static void connectPacket(std::vector<uint8_t> &out);
+
+    private:
+        uint16_t width_;
+        uint16_t row_ = 0;
     };
 
     /**

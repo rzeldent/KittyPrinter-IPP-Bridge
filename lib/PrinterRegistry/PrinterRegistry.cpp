@@ -15,6 +15,8 @@ std::string PrinterRecord::displayName() const
 {
     if (!alias.empty())
         return alias;
+    if (profileName == "niimbot-d110")
+        return "NIIMBOT D110 " + macutil::shortSuffix(mac);
     return "Cat Printer " + macutil::shortSuffix(mac);
 }
 
